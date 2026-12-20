@@ -2831,6 +2831,8 @@ function addManualEntry() {
 function renderSettingsView() {
     renderAccountGrid();
     renderBillUserGrid();
+    // 最近一次导入的补救条已迁到「数据备份」下方，切换视图时刷新
+    renderLastImportBar();
 }
 
 // ==================== 数据备份 ====================
@@ -6662,7 +6664,8 @@ function loadOCRConfig() {
             window._tencentSecretKey = cfg.tencentSecretKey;
         }
         if (cfg.corsProxy !== undefined) _ocrProxy = cfg.corsProxy;
-        console.log('[OCR引擎] 配置已加载，引擎=' + _ocrEngine + '，百度=' + (!!window._baiduApiKey) + '，腾讯=' + (!!window._tencentSecretId) + '，代理=' + (_ocrProxy ? '已配置' : '无'));
+        if (cfg.modelSource !== undefined) _ocrModelSource = cfg.modelSource || '';
+        console.log('[OCR引擎] 配置已加载，引擎=' + _ocrEngine + '，百度=' + (!!window._baiduApiKey) + '，腾讯=' + (!!window._tencentSecretId) + '，代理=' + (_ocrProxy ? '已配置' : '无') + '，模型源=' + (_ocrModelSource || '默认'));
 
         // 更新UI
         updateOCREngineUI();
@@ -6830,6 +6833,30 @@ function saveLocalOcrConfig() {
     });
 }
 
+// 保存自定义模型下载源（国内镜像前缀）
+function saveOcrModelSource() {
+    var input = document.getElementById('modelSourceUrl');
+    if (!input) return;
+    var url = (input.value || '').trim();
+    if (url && !/^https?:\/\//i.test(url)) {
+        showToast('模型源需以 http:// 或 https:// 开头', 'error');
+        return;
+    }
+    _ocrModelSource = url;
+    loadOCRConfigFull().then(function(cfg) {
+        cfg.modelSource = url;
+        return _IDB.setItem('billApp_ocrConfig', JSON.stringify(cfg));
+    }).then(function() {
+        // 换源后强制下次重新下载/校验
+        _browserOcrEngine = null; _browserOcrInit = null;
+        var st = document.getElementById('modelSourceStatus');
+        if (st) { st.textContent = '✓ 已保存'; st.style.color = '#22c55e'; setTimeout(function(){st.textContent='';},3000); }
+        showToast(url ? '模型下载源已保存' : '已恢复默认下载源', 'success');
+    }).catch(function(err) {
+        showToast('保存失败：' + (err.message || err), 'error');
+    });
+}
+
 // 更新设置页面OCR配置UI
 function updateOCRConfigUI() {
     var bKey = document.getElementById('baiduApiKey');
@@ -6838,14 +6865,17 @@ function updateOCRConfigUI() {
     var tKey = document.getElementById('tencentSecretKey');
     var pUrl = document.getElementById('corsProxyUrl');
     var lUrl = document.getElementById('localOcrUrl');
+    var mUrl = document.getElementById('modelSourceUrl');
     if (bKey && window._baiduApiKey) bKey.value = window._baiduApiKey;
     if (bSec && window._baiduSecretKey) bSec.value = window._baiduSecretKey;
     if (tId && window._tencentSecretId) tId.value = window._tencentSecretId;
     if (tKey && window._tencentSecretKey) tKey.value = window._tencentSecretKey;
     if (pUrl && _ocrProxy) pUrl.value = _ocrProxy;
     if (lUrl && _localOcrUrl) lUrl.value = _localOcrUrl;
+    if (mUrl) mUrl.value = _ocrModelSource || '';
     // 显示/隐藏对应配置区域
     onOCRenginchanged();
+    updateModelCacheStatus();
 }
 
 // 引擎下拉切换时联动显示API配置区域
@@ -6854,6 +6884,7 @@ function onOCRenginchanged() {
     var bCfg = document.getElementById('baiduOcrConfig');
     var tCfg = document.getElementById('tencentOcrConfig');
     var lCfg = document.getElementById('localOcrConfig');
+    var bModelCfg = document.getElementById('browserModelConfig');
     if (!sel) return;
     var v = sel.value;
     // 切换引擎时立即更新全局变量并保存到 IndexedDB
@@ -6866,6 +6897,11 @@ function onOCRenginchanged() {
     if (bCfg) bCfg.style.display = (v === 'baidu') ? 'block' : 'none';
     if (tCfg) tCfg.style.display = (v === 'tencent') ? 'block' : 'none';
     if (lCfg) lCfg.style.display = (v === 'local') ? 'block' : 'none';
+    if (bModelCfg) {
+        var show = (v === 'browser');
+        bModelCfg.style.display = show ? 'block' : 'none';
+        if (show) updateModelCacheStatus();
+    }
 }
 
 // CORS代理管理
@@ -7195,6 +7231,14 @@ var _ocrModelFiles = [
 ];
 var OCR_MODEL_CACHE = 'ocr-models-v1';
 var OCR_MODEL_TOTAL_MB = 30.5;
+// 自定义模型下载源前缀（国内镜像，如 Gitee Pages / 对象存储）。为空则用当前站点。保存于 IndexedDB。
+var _ocrModelSource = '';
+function _ocrModelBase(defaultBase) {
+    var s = (_ocrModelSource || '').trim();
+    if (!s) return defaultBase;
+    if (!/\/$/.test(s)) s += '/';
+    return s;
+}
 
 // 模型下载进度：有进度条就用进度条，否则用 toast
 function _ocrModelProgress(text) {
@@ -7294,19 +7338,32 @@ async function _initBrowserOcr(base) {
     }
 
     // —— 1) 下载模型（带进度 + 本地缓存）——
+    // 优先从自定义源（国内镜像）下载，失败自动回退当前站点，保证不会因为镜像失效而无法使用
+    var modelBase = _ocrModelBase(base);
+    if (modelBase !== base) console.log('[OCR模型] 使用自定义下载源:', modelBase);
     var loaded = {};
     var doneBytes = 0, lastTick = 0;
     for (var i = 0; i < _ocrModelFiles.length; i++) {
         var f = _ocrModelFiles[i];
-        var abs = base + f.url;
-        var res = await _fetchModelFile(abs, f.name, function (name, got, total, fromCache) {
+        var abs = modelBase + f.url;
+        var onProg = function (name, got, total, fromCache) {
             if (fromCache) return;
             var now = Date.now();
             if (now - lastTick < 200) return;
             lastTick = now;
             var mb = ((doneBytes + got) / 1048576).toFixed(1);
             _ocrModelProgress('🧠 正在下载本地强模型 ' + mb + '/' + OCR_MODEL_TOTAL_MB + 'MB…');
-        });
+        };
+        var res;
+        try {
+            res = await _fetchModelFile(abs, f.name, onProg);
+        } catch (e) {
+            if (modelBase === base) throw e; // 本来就是当前站点，没得回退
+            // 自定义源失败：清掉可能写入的坏缓存，回退当前站点重试
+            console.warn('[OCR模型] 自定义源下载失败，回退当前站点:', f.name, e && e.message);
+            try { var cc = await caches.open(OCR_MODEL_CACHE); await cc.delete(abs); } catch (e2) {}
+            res = await _fetchModelFile(base + f.url, f.name, onProg);
+        }
         loaded[f.key] = res;
         doneBytes += res.byteLength;
     }
@@ -7373,6 +7430,154 @@ function ocrBrowser(imageDataUrl) {
             return { text: res.text || '', records: records, raw: res, engine: 'browser' };
         });
     });
+}
+
+// ==================== 离线模型包：导入 / 导出 / 缓存状态 ====================
+// 离线模型包是一个标准 zip，内含 models/*.onnx、vocab.txt、ort/*.wasm 等运行时文件。
+// 导入时不经过网络，直接解压写入 Cache Storage（ocr-models-v1），key 与线上 URL 一致，
+// 之后 SW 与 _fetchModelFile 都能命中缓存 → 首次识别不再需要下载 30MB。
+var OCR_PACK_FILES = [
+    'ocr-web/models/PP-OCRv6_det_small.onnx',
+    'ocr-web/models/PP-OCRv6_rec_small.onnx',
+    'ocr-web/models/ch_ppocr_mobile_v2.0_cls_mobile.onnx',
+    'ocr-web/models/ppocrv6_vocab.txt',
+    'ocr-web/rapidocr-engine.js',
+    'ocr-web/bill-parser.js',
+    'ocr-web/ort/ort.wasm.min.mjs',
+    'ocr-web/ort/ort-wasm-simd-threaded.mjs',
+    'ocr-web/ort/ort-wasm-simd-threaded.wasm'
+];
+
+// 读取 zip 中央目录，返回 [{name, method, csize, usize, localOff}]（轻量，不依赖第三方库）
+function _zipReadCentral(dir) {
+    var dv = new DataView(dir.buffer, dir.byteOffset, dir.byteLength);
+    var eocd = -1;
+    for (var i = dir.length - 22; i >= 0 && i >= dir.length - 65557; i--) {
+        if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error('不是有效的 zip 文件（找不到结束标记）');
+    var total = dv.getUint16(eocd + 10, true);
+    var cdOff = dv.getUint32(eocd + 16, true);
+    var entries = [];
+    var p = cdOff;
+    for (var n = 0; n < total; n++) {
+        if (dv.getUint32(p, true) !== 0x02014b50) break;
+        var method = dv.getUint16(p + 10, true);
+        var csize = dv.getUint32(p + 20, true);
+        var usize = dv.getUint32(p + 24, true);
+        var nameLen = dv.getUint16(p + 28, true);
+        var extraLen = dv.getUint16(p + 30, true);
+        var commentLen = dv.getUint16(p + 32, true);
+        var localOff = dv.getUint32(p + 42, true);
+        var name = '';
+        for (var k = 0; k < nameLen; k++) name += String.fromCharCode(dir[p + 46 + k]);
+        entries.push({ name: name, method: method, csize: csize, usize: usize, localOff: localOff });
+        p += 46 + nameLen + extraLen + commentLen;
+    }
+    return entries;
+}
+
+function _zipExtractOne(dir, entry) {
+    var dv = new DataView(dir.buffer, dir.byteOffset, dir.byteLength);
+    var lo = entry.localOff;
+    if (dv.getUint32(lo, true) !== 0x04034b50) throw new Error('zip 局部头损坏: ' + entry.name);
+    var nameLen = dv.getUint16(lo + 26, true);
+    var extraLen = dv.getUint16(lo + 28, true);
+    var dataOff = lo + 30 + nameLen + extraLen;
+    var raw = dir.subarray(dataOff, dataOff + entry.csize);
+    if (entry.method === 0) return Promise.resolve(raw); // stored
+    if (entry.method === 8) { // deflate
+        if (typeof DecompressionStream === 'undefined') {
+            return Promise.reject(new Error('当前浏览器不支持解压（需较新版本 Chrome/Edge）'));
+        }
+        var ds = new DecompressionStream('deflate-raw');
+        var blob = new Blob([raw]);
+        return new Response(blob.stream().pipeThrough(ds)).arrayBuffer().then(function(ab) {
+            return new Uint8Array(ab);
+        });
+    }
+    return Promise.reject(new Error('不支持的 zip 压缩方式: ' + entry.method));
+}
+
+// 导入离线模型包：解压 zip → 写入 Cache Storage（key 用绝对 URL，与运行时一致）
+async function importOfflineModelPack(file) {
+    var status = document.getElementById('offlinePackStatus');
+    function say(t, color) { if (status) { status.textContent = t; if (color) status.style.color = color; } }
+    try {
+        if (!file) throw new Error('未选择文件');
+        say('正在读取离线包…', 'var(--text-secondary)');
+        var buf = new Uint8Array(await file.arrayBuffer());
+        var entries = _zipReadCentral(buf);
+        var byName = {};
+        entries.forEach(function(e) { byName[e.name.replace(/\\/g, '/')] = e; });
+
+        // 校验：至少要有主模型和字库
+        var must = ['ocr-web/models/PP-OCRv6_det_small.onnx', 'ocr-web/models/PP-OCRv6_rec_small.onnx', 'ocr-web/models/ppocrv6_vocab.txt'];
+        var missing = must.filter(function(m) { return !byName[m]; });
+        if (missing.length) throw new Error('离线包缺少关键文件：' + missing.join('、'));
+
+        var base = _ocrAssetBase();
+        var cs = await caches.open(OCR_MODEL_CACHE);
+        var done = 0, total = OCR_PACK_FILES.length;
+        for (var i = 0; i < total; i++) {
+            var rel = OCR_PACK_FILES[i];
+            var e = byName[rel];
+            if (!e) { console.warn('[离线包] 跳过缺失文件:', rel); continue; }
+            var bytes = await _zipExtractOne(buf, e);
+            var mime = /\.onnx$/.test(rel) ? 'application/octet-stream'
+                     : /\.wasm$/.test(rel) ? 'application/wasm'
+                     : /\.txt$/.test(rel) ? 'text/plain'
+                     : 'application/javascript';
+            await cs.put(base + rel, new Response(bytes, { headers: { 'Content-Type': mime } }));
+            // bill-parser.js 运行时以 ?v=5 带版本号加载，缓存 key 需额外写一份，否则仍会走网络
+            if (/bill-parser\.js$/.test(rel)) {
+                await cs.put(base + rel + '?v=5', new Response(bytes, { headers: { 'Content-Type': mime } }));
+            }
+            done++;
+            say('正在写入缓存 ' + done + '/' + total + '…', 'var(--text-secondary)');
+        }
+        _browserOcrEngine = null; _browserOcrInit = null; // 强制下次重新初始化，走缓存
+        say('✓ 导入成功（' + done + ' 个文件），本地强模型已可离线使用', '#22c55e');
+        showToast('离线模型包导入成功！', 'success');
+        updateModelCacheStatus();
+    } catch (e) {
+        say('✗ 导入失败：' + (e && e.message ? e.message : e), '#dc2626');
+        showToast('离线包导入失败：' + (e && e.message ? e.message : e), 'error');
+    }
+}
+
+// 查询本地强模型缓存状态，更新设置页徽标
+async function updateModelCacheStatus() {
+    var el = document.getElementById('modelCacheStatus');
+    if (!el) return;
+    try {
+        var base = _ocrAssetBase();
+        var cs = await caches.open(OCR_MODEL_CACHE);
+        var det = await cs.match(base + 'ocr-web/models/PP-OCRv6_det_small.onnx');
+        var rec = await cs.match(base + 'ocr-web/models/PP-OCRv6_rec_small.onnx');
+        if (det && rec) {
+            el.textContent = '✅ 已缓存（可离线使用）';
+            el.style.color = '#22c55e';
+        } else {
+            el.textContent = '⚠️ 尚未缓存（首次使用需下载约 30MB）';
+            el.style.color = '#f59e0b';
+        }
+    } catch (e) {
+        el.textContent = '未知';
+    }
+}
+
+// 清除本地强模型缓存（释放空间 / 重新下载）
+async function clearModelCache() {
+    if (!confirm('确定清除本地强模型缓存吗？\n清除后首次使用需重新下载约 30MB。')) return;
+    try {
+        await caches.delete(OCR_MODEL_CACHE);
+        _browserOcrEngine = null; _browserOcrInit = null;
+        showToast('已清除本地强模型缓存', 'success');
+        updateModelCacheStatus();
+    } catch (e) {
+        showToast('清除失败：' + (e && e.message ? e.message : e), 'error');
+    }
 }
 
 // 读取原图为 canvas（本地强模型用原图，跳过 Tesseract 二值化预处理）

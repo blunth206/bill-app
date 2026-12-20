@@ -61,14 +61,14 @@
             if (!('serviceWorker' in navigator)) return;
             // 已有 SW 接管时：新 SW 接管后自动刷一次，避免继续跑旧缓存代码
             if (navigator.serviceWorker.controller) {
-                var reloadedFlag = 'sw_reload_v48';
+                var reloadedFlag = 'sw_reload_v49';
                 navigator.serviceWorker.addEventListener('controllerchange', function() {
                     if (sessionStorage.getItem(reloadedFlag) === '1') return;
                     sessionStorage.setItem(reloadedFlag, '1');
                     location.reload();
                 });
             }
-            navigator.serviceWorker.register('sw.js?v=57').catch(function() {});
+            navigator.serviceWorker.register('sw.js?v=58').catch(function() {});
         })();
         (function removeSafetyBanner() {
             const observer = new MutationObserver(function() {
@@ -95,7 +95,7 @@
     </script>
 </head>
 <body>
-    <!-- 版本标识 v21 -->
+    <!-- 版本标识 v22 -->
     <!-- 登录界面 -->
     <div class="login-overlay" id="loginOverlay">
         <div style="display:flex;flex-direction:column;align-items:center;">
@@ -214,9 +214,6 @@
                 <!-- 概览卡片 -->
                 <div class="summary-cards" id="summaryCards"></div>
 
-                <!-- 最近一次导入的补救条 -->
-                <div id="lastImportBar"></div>
-
                 <!-- 批量操作栏 -->
                 <div class="batch-action-bar" id="batchActionBar">
                     <span class="batch-spacer"></span>
@@ -311,6 +308,9 @@
                     <input type="file" id="importFileInput" accept=".json" style="display:none;" onchange="importAllData(this)">
                 </div>
                 <p class="hint" style="margin-top:8px;">导出的备份文件包含所有账号、密码和账单数据，请妥善保管。</p>
+
+                <!-- 最近一次导入的补救条（更改账单户 / 撤回本次导入） -->
+                <div id="lastImportBar"></div>
 
                 <hr style="margin:32px 0;border:1px solid var(--border);">
 
@@ -505,6 +505,40 @@ async function handleRequest(request) {
                         </div>
                         <button class="btn btn-primary" onclick="saveLocalOcrConfig()" style="margin-top:10px;font-size:13px;">💾 保存配置</button>
                         <span id="localOcrStatus" style="margin-left:10px;font-size:12px;color:var(--text-secondary);"></span>
+                    </div>
+
+                    <!-- 本地强模型：离线包 / 下载源（选择「本地强模型」引擎时显示） -->
+                    <div class="ocr-api-config" id="browserModelConfig" style="display:none;margin-top:16px;padding:16px;background:var(--card-bg);border-radius:10px;border:1px solid var(--border);">
+                        <h4 style="margin:0 0 8px 0;font-size:14px;">🧠 本地强模型（浏览器端离线）</h4>
+                        <div style="margin-bottom:12px;padding:12px;background:#EDE7F6;border-radius:8px;border-left:3px solid #7E57C2;">
+                            <div style="font-size:12px;color:#4527A0;line-height:1.8;">
+                                <b>💡 首次使用需约 30MB 模型。</b>若从 GitHub 下载很慢，用下面两种方式加速，<b>只需做一次</b>，之后永久秒开、离线可用：<br>
+                                ① <b>离线包导入（推荐）</b>：从网盘下载模型包 zip → 点「导入离线包」选择该文件 → 直接写入本机缓存，不走网络。<br>
+                                ② <b>国内镜像源</b>：填入国内可直链的模型地址前缀，App 自动从该源下载，失败自动回退。
+                            </div>
+                        </div>
+                        <div class="form-group" style="margin-bottom:10px;">
+                            <label style="font-size:13px;">缓存状态：</label>
+                            <span id="modelCacheStatus" style="font-size:13px;margin-left:6px;color:var(--text-secondary);">检测中…</span>
+                            <button class="btn btn-outline btn-sm" onclick="clearModelCache()" style="margin-left:10px;font-size:11px;">清除缓存</button>
+                        </div>
+                        <div class="form-group" style="padding:12px;background:#F3E5F5;border-radius:8px;">
+                            <label style="font-weight:600;font-size:13px;">📦 方式①：导入离线模型包</label>
+                            <input type="file" id="offlinePackFile" accept=".zip" style="display:none;" onchange="importOfflineModelPack(this.files[0]);this.value='';">
+                            <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap;">
+                                <button class="btn btn-primary btn-sm" onclick="document.getElementById('offlinePackFile').click()" style="font-size:12px;">📥 导入离线包（.zip）</button>
+                                <span id="offlinePackStatus" style="font-size:12px;color:var(--text-secondary);"></span>
+                            </div>
+                        </div>
+                        <div class="form-group" style="margin-top:10px;">
+                            <label style="font-weight:600;font-size:13px;">🌐 方式②：自定义模型下载源（可选）</label>
+                            <p class="hint" style="font-size:11px;margin:4px 0 8px;">填国内可直链的地址前缀，如 Gitee Pages：<code>https://你的账号.gitee.io/模型目录/</code>。留空则用 GitHub 默认源。</p>
+                            <div style="display:flex;gap:6px;">
+                                <input type="text" id="modelSourceUrl" placeholder="留空 = 默认 GitHub 源" style="flex:1;padding:8px 12px;border:1px solid var(--border);border-radius:6px;font-size:13px;font-family:monospace;">
+                                <button class="btn btn-primary btn-sm" onclick="saveOcrModelSource()" style="white-space:nowrap;font-size:12px;">💾 保存</button>
+                            </div>
+                            <span id="modelSourceStatus" style="font-size:12px;color:var(--text-secondary);"></span>
+                        </div>
                     </div>
                 </div>
             </section>
@@ -1209,7 +1243,7 @@ async function handleRequest(request) {
     <!-- Toast 提示 -->
     <div class="toast" id="toast"></div>
 
-    <script src="app.js?v=67"></script>
+    <script src="app.js?v=68"></script>
     <script>
     (function(){
         function showForgot(){
