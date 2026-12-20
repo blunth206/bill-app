@@ -125,8 +125,17 @@
   - **完全拦截外网**下，导入后 `ocrBrowser()` 成功识别 sample_1.jpg：engine=browser、7 条账单、无任何模型/wasm 网络请求 ✓
 - **注意**：`本地强模型离线包.zip` 需用户自行上传到百度网盘（AI 无法登录网盘）；App 内只提供导入功能
 
-## 十一、当前待办 / 后续
+## 十一、部署状态（2026-12-20 已部署）
 
-- 部署到云端：push GitHub main（触发 Pages 发布）。Gitee 是镜像（落后 1085 提交，仓库无模型文件，未同步）
-- 用户需手动把 `本地强模型离线包.zip` 上传到自己的百度网盘，分享给自己；首次用时下载后导入
-- 版本：index.html 顶部版本标识 v21，`app.js?v=67`、`sw.js?v=57`、CACHE_NAME `jizhang-v69` 本次未改（无新增需预缓存的壳文件，模型由 ocr-models-v1 独立管理）
+- 代码提交：`45fb36a v22: ...`（rebase 到远端 sync 数据之上，未丢数据），已 push origin main
+- GitHub Pages 构建完成，线上验证全 PASS：
+  - 线上 app.js 含 importOfflineModelPack / _ocrModelSource / _zipReadCentral
+  - 线上 index 含 browserModelConfig / 导入离线包按钮，lastImportBar 仅 1 处
+  - 线上 zip 可下载：https://blunth206.github.io/bill-app/本地强模型离线包.zip （HTTP 200, 30159285 bytes）
+- 版本号：index.html 版本标识 v22、`app.js?v=68`、`sw.js?v=58`、`sw_reload_v49`、CACHE_NAME `jizhang-v70`
+- Gitee 是镜像（落后 1085 提交，仓库无模型文件，本次未同步）
+
+## 十二、当前待办 / 后续
+
+- 用户需手动把 `本地强模型离线包.zip`（项目根目录，28.8MB）上传到自己的百度网盘；首次用时下载后，在设置页选「本地强模型」引擎 → 导入离线包。也可直接用上面的 GitHub Pages 备用直链下载
+- 国内镜像源：用户若有 Gitee Pages 等国内直链，可在设置页填前缀（如 `https://xxx.gitee.io/模型目录/`），App 自动优先从该源下载，失败回退 GitHub
